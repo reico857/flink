@@ -326,10 +326,24 @@ public class FineGrainedSlotManager implements SlotManager {
     }
 
     private void maybeReclaimInactiveSlots(JobID jobId) {
-        // We don't notify the task manager tracker and resource tracker about the freeing of these
-        // slots early, and rely on task managers to report the slots becoming available later to
-        // keep the states consistent.
-        if (!resourceTracker.getAcquiredResources(jobId).isEmpty()) {
+        boolean hasAllocatedSlots = false;
+        for (TaskManagerInfo taskManagerInfo :
+                taskManagerTracker.getTaskManagersWithAllocatedSlotsForJob(jobId)) {
+            for (TaskManagerSlotInformation slotInformation :
+                    new ArrayList<>(taskManagerInfo.getAllocatedSlots().values())) {
+                if (!jobId.equals(slotInformation.getJobId())) {
+                    continue;
+                }
+
+                if (slotInformation.getState() == SlotState.PENDING) {
+                    slotStatusSyncer.freeSlot(slotInformation.getAllocationId());
+                } else if (slotInformation.getState() == SlotState.ALLOCATED) {
+                    hasAllocatedSlots = true;
+                }
+            }
+        }
+
+        if (hasAllocatedSlots) {
             slotStatusSyncer.freeInactiveSlots(jobId);
         }
     }

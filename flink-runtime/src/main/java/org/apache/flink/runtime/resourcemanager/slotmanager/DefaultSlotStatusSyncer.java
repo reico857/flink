@@ -31,6 +31,7 @@ import org.apache.flink.runtime.taskexecutor.SlotReport;
 import org.apache.flink.runtime.taskexecutor.SlotStatus;
 import org.apache.flink.runtime.taskexecutor.TaskExecutorGateway;
 import org.apache.flink.runtime.taskexecutor.exceptions.SlotOccupiedException;
+import org.apache.flink.util.FlinkException;
 import org.apache.flink.util.MdcUtils;
 import org.apache.flink.util.Preconditions;
 import org.apache.flink.util.concurrent.FutureUtils;
@@ -166,19 +167,27 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
         return (Acknowledge acknowledge, Throwable throwable) -> {
             try (MdcUtils.MdcCloseable ignored =
                     MdcUtils.withContext(MdcUtils.asContextData(jobId))) {
+                final Optional<TaskManagerSlotInformation> slotInformation =
+                        taskManagerTracker.getAllocatedOrPendingSlot(allocationId);
                 if (!pendingSlotAllocations.remove(allocationId)) {
                     LOG.debug(
                             "Ignoring slot allocation update from task manager {} for allocation {} and job {}, because the allocation was already completed or cancelled.",
                             instanceId,
                             allocationId,
                             jobId);
+                    if (!slotInformation.isPresent() && acknowledge != null) {
+                        freeSlotAtTaskManager(instanceId, jobId, allocationId);
+                    }
                     returnedFuture.complete(null);
                     return null;
                 }
-                if (!taskManagerTracker.getAllocatedOrPendingSlot(allocationId).isPresent()) {
+                if (!slotInformation.isPresent()) {
                     LOG.debug(
                             "The slot {} has been removed before. Ignore the future.",
                             allocationId);
+                    if (acknowledge != null) {
+                        freeSlotAtTaskManager(instanceId, jobId, allocationId);
+                    }
                     returnedFuture.complete(null);
                     return null;
                 }
@@ -239,6 +248,49 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
                     slot.getResourceProfile(),
                     SlotState.FREE);
         }
+    }
+
+    private void freeSlotAtTaskManager(InstanceID instanceId, JobID jobId, AllocationID allocationId) {
+        final Optional<TaskManagerInfo> taskManager =
+                taskManagerTracker.getRegisteredTaskManager(instanceId);
+        if (!taskManager.isPresent()) {
+            LOG.debug(
+                    "Skip freeing slot {} on task manager {} for job {} because the task manager is no longer registered.",
+                    allocationId,
+                    instanceId,
+                    jobId);
+            return;
+        }
+
+        LOG.info(
+                "Freeing slot {} on task manager {} for job {} after the allocation completed after it had already been released locally.",
+                allocationId,
+                instanceId,
+                jobId);
+        FutureUtils.assertNoException(
+                taskManager.get()
+                        .getTaskExecutorConnection()
+                        .getTaskExecutorGateway()
+                        .freeSlot(
+                                allocationId,
+                                new FlinkException(
+                                        String.format(
+                                                "Slot %s was released after the owning job %s no longer needed it.",
+                                                allocationId,
+                                                jobId)),
+                                taskManagerRequestTimeout)
+                        .handle(
+                                (acknowledge, throwable) -> {
+                                    if (throwable != null) {
+                                        LOG.debug(
+                                                "Could not free slot {} on task manager {} for job {}.",
+                                                allocationId,
+                                                instanceId,
+                                                jobId,
+                                                throwable);
+                                    }
+                                    return null;
+                                }));
     }
 
     @Override
