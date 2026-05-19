@@ -451,33 +451,47 @@ public class TaskSlotTableImpl<T extends TaskSlotPayload> implements TaskSlotTab
             LOG.info("Free slot {}.", taskSlot);
         }
 
+        CompletableFuture<Void> closingFuture = taskSlot.closeAsync(cause);
+
         if (taskSlot.isEmpty()) {
-            // remove the allocation id to task slot mapping
-            allocatedSlots.remove(allocationId);
+            if (closingFuture.isDone()) {
+                // remove the allocation id to task slot mapping
+                allocatedSlots.remove(allocationId);
 
-            // unregister a potential timeout
-            timerService.unregisterTimeout(allocationId);
+                // unregister a potential timeout
+                timerService.unregisterTimeout(allocationId);
 
-            JobID jobId = taskSlot.getJobId();
-            Set<AllocationID> slots = slotsPerJob.get(jobId);
+                JobID jobId = taskSlot.getJobId();
+                Set<AllocationID> slots = slotsPerJob.get(jobId);
 
-            if (slots == null) {
-                throw new IllegalStateException(
-                        "There are no more slots allocated for the job "
-                                + jobId
-                                + ". This indicates a programming bug.");
+                if (slots == null) {
+                    throw new IllegalStateException(
+                            "There are no more slots allocated for the job "
+                                    + jobId
+                                    + ". This indicates a programming bug.");
+                }
+
+                slots.remove(allocationId);
+
+                if (slots.isEmpty()) {
+                    slotsPerJob.remove(jobId);
+                }
+
+                taskSlots.remove(taskSlot.getIndex());
+                budgetManager.release(taskSlot.getResourceProfile());
+            } else {
+                closingFuture.whenComplete(
+                        (ignored, throwable) -> {
+                            mainThreadExecutor.execute(
+                                    () -> {
+                                        if (slotActions != null) {
+                                            slotActions.freeSlot(allocationId);
+                                        }
+                                    });
+                        });
             }
-
-            slots.remove(allocationId);
-
-            if (slots.isEmpty()) {
-                slotsPerJob.remove(jobId);
-            }
-
-            taskSlots.remove(taskSlot.getIndex());
-            budgetManager.release(taskSlot.getResourceProfile());
         }
-        return taskSlot.closeAsync(cause);
+        return closingFuture;
     }
 
     @Override
