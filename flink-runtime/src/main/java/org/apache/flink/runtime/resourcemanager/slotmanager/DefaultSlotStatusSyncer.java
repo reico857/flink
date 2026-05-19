@@ -31,6 +31,7 @@ import org.apache.flink.runtime.taskexecutor.SlotReport;
 import org.apache.flink.runtime.taskexecutor.SlotStatus;
 import org.apache.flink.runtime.taskexecutor.TaskExecutorGateway;
 import org.apache.flink.runtime.taskexecutor.exceptions.SlotOccupiedException;
+import org.apache.flink.util.FlinkException;
 import org.apache.flink.util.MdcUtils;
 import org.apache.flink.util.Preconditions;
 import org.apache.flink.util.concurrent.FutureUtils;
@@ -54,6 +55,7 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
     private static final Logger LOG = LoggerFactory.getLogger(DefaultSlotStatusSyncer.class);
 
     private final Set<AllocationID> pendingSlotAllocations = new HashSet<>();
+    private final Set<AllocationID> pendingSlotFrees = new HashSet<>();
 
     /** Timeout for slot requests to the task manager. */
     private final Duration taskManagerRequestTimeout;
@@ -80,6 +82,7 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
         this.mainThreadExecutor = Preconditions.checkNotNull(mainThreadExecutor);
         this.resourceManagerId = Preconditions.checkNotNull(resourceManagerId);
         this.pendingSlotAllocations.clear();
+        this.pendingSlotFrees.clear();
         started = true;
     }
 
@@ -90,6 +93,7 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
         this.mainThreadExecutor = null;
         this.resourceManagerId = null;
         this.pendingSlotAllocations.clear();
+        this.pendingSlotFrees.clear();
         started = false;
     }
 
@@ -231,6 +235,32 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
             if (slot.getState() == SlotState.PENDING) {
                 pendingSlotAllocations.remove(allocationId);
             }
+
+            // Only notify TaskExecutor if we haven't already
+            if (pendingSlotFrees.add(allocationId)) {
+                taskManagerTracker.getRegisteredTaskManager(slot.getInstanceId())
+                    .ifPresent(taskManager -> {
+                        final TaskExecutorGateway gateway =
+                                taskManager.getTaskExecutorConnection().getTaskExecutorGateway();
+                        gateway.freeSlot(
+                                allocationId,
+                                new FlinkException("Slot freed by ResourceManager"),
+                                taskManagerRequestTimeout)
+                            .whenCompleteAsync(
+                                    (ack, throwable) -> {
+                                        pendingSlotFrees.remove(allocationId);
+                                        if (throwable != null) {
+                                            LOG.warn(
+                                                    "Failed to free slot {} on TaskExecutor {}, will rely on slot report to sync state.",
+                                                    allocationId,
+                                                    taskManager.getTaskExecutorConnection().getResourceID(),
+                                                    throwable);
+                                        }
+                                    },
+                                    mainThreadExecutor);
+                    });
+            }
+
             resourceTracker.notifyLostResource(slot.getJobId(), slot.getResourceProfile());
             taskManagerTracker.notifySlotStatus(
                     allocationId,
