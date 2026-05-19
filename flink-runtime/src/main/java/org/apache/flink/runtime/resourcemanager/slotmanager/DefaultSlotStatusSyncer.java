@@ -55,6 +55,14 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
 
     private final Set<AllocationID> pendingSlotAllocations = new HashSet<>();
 
+    /**
+     * Tracks allocation IDs that have been freed on the RM side. These IDs are used to prevent
+     * slot reports from re-creating allocations that the RM has already released. This is
+     * necessary when a TaskExecutor's heartbeat slot report arrives before the TE has processed
+     * a freeSlot or freeInactiveSlots RPC.
+     */
+    private final Set<AllocationID> freedAllocationIds = new HashSet<>();
+
     /** Timeout for slot requests to the task manager. */
     private final Duration taskManagerRequestTimeout;
 
@@ -90,6 +98,7 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
         this.mainThreadExecutor = null;
         this.resourceManagerId = null;
         this.pendingSlotAllocations.clear();
+        this.freedAllocationIds.clear();
         started = false;
     }
 
@@ -220,7 +229,11 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
         final Optional<TaskManagerSlotInformation> slotOptional =
                 taskManagerTracker.getAllocatedOrPendingSlot(allocationId);
         if (!slotOptional.isPresent()) {
-            LOG.warn("Try to free unknown slot {}.", allocationId);
+            if (freedAllocationIds.contains(allocationId)) {
+                LOG.debug("Slot {} has already been freed. Ignoring duplicate release.", allocationId);
+            } else {
+                LOG.warn("Try to free unknown slot {}.", allocationId);
+            }
             return;
         }
 
@@ -231,6 +244,7 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
             if (slot.getState() == SlotState.PENDING) {
                 pendingSlotAllocations.remove(allocationId);
             }
+            freedAllocationIds.add(allocationId);
             resourceTracker.notifyLostResource(slot.getJobId(), slot.getResourceProfile());
             taskManagerTracker.notifySlotStatus(
                     allocationId,
@@ -294,6 +308,22 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
                 canApplyPreviousAllocations = false;
             }
         }
+
+        freedAllocationIds.removeIf(
+                allocationId -> {
+                    boolean stillExists =
+                            taskManagerTracker
+                                    .getAllocatedOrPendingSlot(allocationId)
+                                    .isPresent();
+                    if (!reportedAllocationIds.contains(allocationId) && !stillExists) {
+                        LOG.debug(
+                                "Removing allocation {} from freed tracking as it is confirmed freed by TE.",
+                                allocationId);
+                        return true;
+                    }
+                    return false;
+                });
+
         return canApplyPreviousAllocations;
     }
 
@@ -320,6 +350,13 @@ public class DefaultSlotStatusSyncer implements SlotStatusSyncer {
                 slot.setAssignedTasks(assignedTasks);
                 return true;
             } else {
+                if (freedAllocationIds.contains(allocationId)) {
+                    LOG.info(
+                            "Slot {} was freed on the RM side but TaskExecutor {} still reports it as allocated. The TE will eventually free it.",
+                            allocationId,
+                            taskManager.getTaskExecutorConnection().getResourceID());
+                    return false;
+                }
                 Preconditions.checkState(
                         !taskManagerTracker.getAllocatedOrPendingSlot(allocationId).isPresent(),
                         "Duplicated allocation for " + allocationId);
