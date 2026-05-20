@@ -861,7 +861,7 @@ public class AdaptiveScheduler
                                 stateWithExecutionGraph.updateTaskExecutionState(
                                         taskExecutionState, labelFailure(taskExecutionState)),
                         "updateTaskExecutionState")
-                .orElse(false);
+                .orElse(true);
     }
 
     @Override

@@ -809,8 +809,19 @@ public abstract class SchedulerBase implements SchedulerNG, CheckpointScheduling
 
         final ExecutionAttemptID attemptId = taskExecutionState.getID();
         final Execution execution = executionGraph.getRegisteredExecutions().get(attemptId);
-        if (execution != null && executionGraph.updateState(taskExecutionState)) {
-            onTaskExecutionStateUpdate(execution, taskExecutionState);
+        if (execution != null) {
+            if (executionGraph.updateState(taskExecutionState)) {
+                onTaskExecutionStateUpdate(execution, taskExecutionState);
+                return true;
+            }
+            // If the state transition is ignored because the execution is already in a terminal state or canceling,
+            // we should still acknowledge it to prevent JobMaster from throwing an exception and causing unnecessary task failures.
+            if (execution.getState().isTerminal() || execution.getState() == org.apache.flink.runtime.executiongraph.ExecutionState.CANCELING) {
+                return true;
+            }
+        } else {
+            // Execution not found. It might be from a previous ExecutionGraph (e.g. after a rescale).
+            // Acknowledging it prevents TaskExecutor from throwing exceptions and potentially leaking slots.
             return true;
         }
 
