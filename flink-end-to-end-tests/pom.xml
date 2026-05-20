@@ -72,6 +72,7 @@ under the License.
 		<module>flink-end-to-end-tests-restclient</module>
 		<module>flink-failure-enricher-test</module>
 		<module>flink-end-to-end-tests-table-api</module>
+		<module>flink-checkpoint-recovery-test</module>
 		
     </modules>
 
