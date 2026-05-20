@@ -1352,11 +1352,28 @@ public class Execution
         }
 
         if (current == CANCELING) {
-            completeCancelling(userAccumulators, metrics, true);
+            if (LOG.isInfoEnabled()) {
+                LOG.info(
+                        "Execution {} ({}) failed with {} while being in CANCELING state. "
+                                + "Recording failure cause and completing cancellation.",
+                        getVertex().getTaskNameWithSubtaskIndex(),
+                        getAttemptId(),
+                        t.getClass().getName(),
+                        t);
+            }
+            this.failureCause =
+                    Optional.of(
+                            ErrorInfo.createErrorInfoWithNullableCause(
+                                    t, getStateTimestamp(CANCELING)));
+            completeCancelling(userAccumulators, metrics, releasePartitions);
             return;
         }
 
         if (!fromSchedulerNg) {
+            this.failureCause =
+                    Optional.of(
+                            ErrorInfo.createErrorInfoWithNullableCause(
+                                    t, System.currentTimeMillis()));
             vertex.getExecutionGraphAccessor()
                     .notifySchedulerNgAboutInternalTaskFailure(
                             attemptId, t, cancelTask, releasePartitions);
