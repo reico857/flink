@@ -1282,7 +1282,8 @@ public class AdaptiveScheduler
                 Duration.ZERO); // trigger immediately once the stabilization phase is over
     }
 
-    private void declareDesiredResources() {
+    @Override
+    public void declareDesiredResources() {
         final ResourceCounter newDesiredResources = calculateDesiredResources();
 
         if (!newDesiredResources.equals(this.desiredResources)) {

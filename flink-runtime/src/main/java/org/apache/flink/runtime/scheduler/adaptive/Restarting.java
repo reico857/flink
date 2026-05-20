@@ -70,6 +70,8 @@ class Restarting extends StateWithExecutionGraph {
         this.backoffTime = backoffTime;
         this.restartWithParallelism = restartWithParallelism;
 
+        // 先声明所需的资源，然后再取消旧的ExecutionGraph
+        context.declareDesiredResources();
         getExecutionGraph().cancel();
     }
 
@@ -171,6 +173,11 @@ class Restarting extends StateWithExecutionGraph {
          * @return {@code true} if we have enough resources; otherwise {@code false}
          */
         boolean hasDesiredResources();
+
+        /**
+         * Declares the desired resources for the job.
+         */
+        void declareDesiredResources();
     }
 
     static class Factory implements StateFactory<Restarting> {
