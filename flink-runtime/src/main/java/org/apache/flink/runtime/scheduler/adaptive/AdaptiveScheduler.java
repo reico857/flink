@@ -1301,6 +1301,7 @@ public class AdaptiveScheduler
             ExecutionGraphHandler executionGraphHandler,
             OperatorCoordinatorHandler operatorCoordinatorHandler,
             List<ExceptionHistoryEntry> failureCollection) {
+        declareDesiredResources();
         transitionToState(
                 new Executing.Factory(
                         executionGraph,

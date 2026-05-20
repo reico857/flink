@@ -198,8 +198,45 @@ public class DefaultDeclarativeSlotPool implements DeclarativeSlotPool {
     @Override
     public void setResourceRequirements(ResourceCounter resourceRequirements) {
         totalResourceRequirements = resourceRequirements;
-
         declareResourceRequirements();
+        releaseExcessSlotsIfNeeded();
+    }
+
+    private void releaseExcessSlotsIfNeeded() {
+        ResourceCounter excessResources =
+                fulfilledResourceRequirements.subtract(totalResourceRequirements);
+        if (excessResources.isEmpty()) {
+            return;
+        }
+
+        final Collection<AllocatedSlotPool.FreeSlotInfo> freeSlotsInformation =
+                slotPool.getFreeSlotTracker().getFreeSlotsWithIdleSinceInformation();
+
+        final Collection<AllocatedSlot> slotsToReturnToOwner = new ArrayList<>();
+
+        for (AllocatedSlotPool.FreeSlotInfo freeSlotInfo : freeSlotsInformation) {
+            if (excessResources.isEmpty()) {
+                break;
+            }
+
+            final ResourceProfile matchingProfile =
+                    getMatchingResourceProfile(freeSlotInfo.getAllocationId());
+
+            if (excessResources.containsResource(matchingProfile)) {
+                excessResources = excessResources.subtract(matchingProfile, 1);
+                final Optional<AllocatedSlot> removedSlot =
+                        slotPool.removeSlot(freeSlotInfo.getAllocationId());
+
+                removedSlot.ifPresent(slotsToReturnToOwner::add);
+            }
+        }
+
+        releaseSlots(
+                slotsToReturnToOwner,
+                new FlinkException("Returning excess resources due to resource requirement decrease."));
+        log.debug(
+                "Excess slots released due to resource requirement decrease; new total acquired resources: {}",
+                fulfilledResourceRequirements);
     }
 
     private void declareResourceRequirements() {
