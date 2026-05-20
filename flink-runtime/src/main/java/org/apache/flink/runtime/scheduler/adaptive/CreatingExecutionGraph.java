@@ -105,61 +105,106 @@ public class CreatingExecutionGraph extends StateWithoutExecutionGraph {
 
             context.goToFinished(context.getArchivedExecutionGraph(JobStatus.FAILED, throwable));
         } else {
-            for (ExecutionVertex vertex :
-                    executionGraphWithVertexParallelism.executionGraph.getAllExecutionVertices()) {
-                vertex.getCurrentExecutionAttempt().transitionState(ExecutionState.SCHEDULED);
-            }
+            waitForPreviousExecutionGraphTermination()
+                    .thenRunAsync(
+                            () -> {
+                                context.runIfState(
+                                        this,
+                                        () ->
+                                                assignSlotsAndTransitionToRunning(
+                                                        executionGraphWithVertexParallelism),
+                                        Duration.ZERO);
+                            },
+                            context.getMainThreadExecutor());
+        }
+    }
 
-            final AssignmentResult result =
-                    context.tryToAssignSlots(executionGraphWithVertexParallelism);
+    private CompletableFuture<Void> waitForPreviousExecutionGraphTermination() {
+        if (previousExecutionGraph == null) {
+            return CompletableFuture.completedFuture(null);
+        }
 
-            if (result.isSuccess()) {
-                recordRescaleForGraphCreation(executionGraphWithVertexParallelism);
+        JobStatus previousState = previousExecutionGraph.getState();
+        if (previousState.isTerminalState()) {
+            return CompletableFuture.completedFuture(null);
+        }
 
-                getLogger()
-                        .debug(
-                                "Successfully reserved and assigned the required slots for the ExecutionGraph.");
-                final ExecutionGraph executionGraph = result.getExecutionGraph();
-                final ExecutionGraphHandler executionGraphHandler =
-                        new ExecutionGraphHandler(
-                                executionGraph,
-                                getLogger(),
-                                context.getIOExecutor(),
-                                context.getMainThreadExecutor());
-                // Operator coordinator outlives the current state, so we need to use context as a
-                // global failure handler.
-                final OperatorCoordinatorHandler operatorCoordinatorHandler =
-                        operatorCoordinatorHandlerFactory.create(executionGraph, context);
-                operatorCoordinatorHandler.initializeOperatorCoordinators(
-                        context.getMainThreadExecutor());
-                final JobPlanInfo.Plan updatedPlan =
-                        JsonPlanGenerator.generatePlan(
-                                executionGraph.getJobID(),
-                                executionGraph.getJobName(),
-                                JobType.STREAMING, // Adaptive scheduler works only with STREAMING
-                                // jobs
-                                () ->
-                                        IterableUtils.toStream(
-                                                        executionGraph.getVerticesTopologically())
-                                                .map(ExecutionJobVertex::getJobVertex)
-                                                .iterator(),
-                                executionGraphWithVertexParallelism.getVertexParallelism());
-                executionGraph.setPlan(updatedPlan);
+        getLogger()
+                .debug(
+                        "Waiting for previous ExecutionGraph with job {} to reach terminal state before proceeding with downscale.",
+                        previousExecutionGraph.getJobID());
 
-                executionGraph.transitionToRunning();
-                operatorCoordinatorHandler.startAllOperatorCoordinators();
+        return previousExecutionGraph
+                .getTerminationFuture()
+                .exceptionally(
+                        throwable -> {
+                            getLogger()
+                                    .warn(
+                                            "Previous ExecutionGraph termination completed with exception, proceeding anyway.",
+                                            throwable);
+                            return JobStatus.CANCELED;
+                        })
+                .thenAccept(
+                        terminalState ->
+                                getLogger()
+                                        .debug(
+                                                "Previous ExecutionGraph reached terminal state {}, proceeding with downscale.",
+                                                terminalState));
+    }
 
-                context.goToExecuting(
-                        result.getExecutionGraph(),
-                        executionGraphHandler,
-                        operatorCoordinatorHandler,
-                        Collections.emptyList());
-            } else {
-                getLogger()
-                        .debug(
-                                "Failed to reserve and assign the required slots. Waiting for new resources.");
-                context.goToWaitingForResources(previousExecutionGraph);
-            }
+    private void assignSlotsAndTransitionToRunning(
+            ExecutionGraphWithVertexParallelism executionGraphWithVertexParallelism) {
+        for (ExecutionVertex vertex :
+                executionGraphWithVertexParallelism.executionGraph.getAllExecutionVertices()) {
+            vertex.getCurrentExecutionAttempt().transitionState(ExecutionState.SCHEDULED);
+        }
+
+        final AssignmentResult result =
+                context.tryToAssignSlots(executionGraphWithVertexParallelism);
+
+        if (result.isSuccess()) {
+            recordRescaleForGraphCreation(executionGraphWithVertexParallelism);
+
+            getLogger()
+                    .debug(
+                            "Successfully reserved and assigned the required slots for the ExecutionGraph.");
+            final ExecutionGraph executionGraph = result.getExecutionGraph();
+            final ExecutionGraphHandler executionGraphHandler =
+                    new ExecutionGraphHandler(
+                            executionGraph,
+                            getLogger(),
+                            context.getIOExecutor(),
+                            context.getMainThreadExecutor());
+            final OperatorCoordinatorHandler operatorCoordinatorHandler =
+                    operatorCoordinatorHandlerFactory.create(executionGraph, context);
+            operatorCoordinatorHandler.initializeOperatorCoordinators(
+                    context.getMainThreadExecutor());
+            final JobPlanInfo.Plan updatedPlan =
+                    JsonPlanGenerator.generatePlan(
+                            executionGraph.getJobID(),
+                            executionGraph.getJobName(),
+                            JobType.STREAMING,
+                            () ->
+                                    IterableUtils.toStream(
+                                                    executionGraph.getVerticesTopologically())
+                                            .map(ExecutionJobVertex::getJobVertex)
+                                            .iterator(),
+                            executionGraphWithVertexParallelism.getVertexParallelism());
+            executionGraph.setPlan(updatedPlan);
+
+            executionGraph.transitionToRunning();
+            operatorCoordinatorHandler.startAllOperatorCoordinators();
+
+            context.goToExecuting(
+                    result.getExecutionGraph(),
+                    executionGraphHandler,
+                    operatorCoordinatorHandler,
+                    Collections.emptyList());
+        } else {
+            getLogger()
+                    .debug(
+                            "Failed to reserve and assign the required slots. Waiting for new resources.");
+            context.goToWaitingForResources(previousExecutionGraph);
         }
     }
 
