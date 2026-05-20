@@ -1136,8 +1136,18 @@ public class DefaultExecutionGraph implements ExecutionGraph, InternalExecutionG
         final Execution failedExecution = currentExecutions.get(failingAttempt);
         if (failedExecution != null
                 && (failedExecution.getState() == ExecutionState.RUNNING
-                        || failedExecution.getState() == ExecutionState.INITIALIZING)) {
-            failGlobal(cause);
+                        || failedExecution.getState() == ExecutionState.INITIALIZING
+                        || failedExecution.getState() == ExecutionState.DEPLOYING)) {
+            // Only fail global if we're not already in the process of restarting or failing
+            final JobStatus currentJobStatus = getState();
+            if (currentJobStatus != JobStatus.RESTARTING && currentJobStatus != JobStatus.FAILING) {
+                failGlobal(cause);
+            } else {
+                LOG.debug(
+                        "Not failing the job globally because it is already in state {} while handling the failure of attempt {}",
+                        currentJobStatus,
+                        failingAttempt);
+            }
         } else {
             LOG.debug(
                     "The failing attempt {} belongs to an already not"

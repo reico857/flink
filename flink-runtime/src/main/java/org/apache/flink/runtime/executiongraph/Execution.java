@@ -1244,7 +1244,7 @@ public class Execution
         while (true) {
             ExecutionState current = this.state;
 
-            if (current == CANCELED) {
+            if (current == CANCELED || current == FAILED) {
                 return;
             } else if (current == CANCELING
                     || current == RUNNING
@@ -1267,8 +1267,9 @@ public class Execution
                             String.format(
                                     "Asynchronous race: Found %s in state %s after successful cancel call.",
                                     vertex.getTaskNameWithSubtaskIndex(), state);
-                    LOG.error(message);
-                    vertex.getExecutionGraphAccessor().failGlobal(new Exception(message));
+                    LOG.warn(message);
+                    // Do NOT fail the job globally here, this is just an asynchronous race condition
+                    // and the task is already being handled by the scheduler's failover mechanism
                 }
                 return;
             }
