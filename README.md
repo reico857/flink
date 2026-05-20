@@ -1,217 +1,173 @@
-# Apache Flink
+# Flink 高难度测试用例集
 
-Apache Flink is an open source stream processing framework with powerful stream- and batch-processing capabilities.
+本项目包含一组针对 Apache Flink 的高难度测试用例，专门测试 Job failover、TaskExecutor 异常断连、checkpoint 和动态资源变化等复杂场景。
 
-Learn more about Flink at [https://flink.apache.org/](https://flink.apache.org/)
+## 文件清单
 
+1. **Flink_Test_Coverage_Analysis.md** - 测试覆盖分析文档
+   - 现有测试覆盖情况分析
+   - 薄弱环节识别
+   - 测试设计目标说明
 
-### Features
+2. **MultiJobConcurrentFailoverTest.java** - 多 Job 并发 failover + checkpoint 测试
+   - 验证多 Job 并发运行时的资源隔离
+   - 测试任务失败和独立 failover
+   - 确保 checkpoint 回退和状态一致性
 
-* A streaming-first runtime that supports both batch processing and data streaming programs
+3. **TaskExecutorDisconnectSlotRecoveryTest.java** - TaskExecutor 异常断连 + slot 回收测试
+   - 验证调度器正确检测 TaskExecutor 断连
+   - 测试 ExecutionVertex 状态更新
+   - 确保 slot 正确回收和重新分配
 
-* Elegant and fluent APIs in Java
+4. **DynamicResourceChangeTest.java** - 动态资源变化场景测试
+   - 验证动态扩缩容（增加/减少任务）
+   - 测试状态一致性保持
+   - 验证动态操作期间的 failover 行为
 
-* A runtime that supports very high throughput and low event latency at the same time
+5. **CombinedExceptionScenarioTest.java** - 组合异常场景测试
+   - 同时触发任务失败、checkpoint 超时、TaskExecutor 断连
+   - 验证复杂异常情况下的系统行为
+   - 确保最终作业稳定性和状态一致性
 
-* Support for *event time* and *out-of-order* processing in the DataStream API, based on the *Dataflow Model*
+## 测试设计目标
 
-* Flexible windowing (time, count, sessions, custom triggers) across different time semantics (event time, processing time)
+### ExecutionGraph 状态流转完整性
+- 覆盖所有状态转换路径
+- 包括动态任务调整场景
+- 验证异常情况下的状态一致性
 
-* Fault-tolerance with *exactly-once* processing guarantees
+### Scheduler 调度正确性
+- 任务部署、failover 和动态扩缩容
+- 多 Job 并发调度隔离
+- 资源分配公平性
 
-* Natural back-pressure in streaming programs
+### SlotManager Slot 管理
+- Slot 分配、释放与隔离
+- TaskExecutor 断连后的 Slot 回收
+- 动态 Slot 调整
 
-* Libraries for Graph processing (batch), Machine Learning (batch), and Complex Event Processing (streaming)
+### JobMaster failover 与 Checkpoint 恢复一致性
+- 多种 failover 场景的 Checkpoint 恢复
+- 状态一致性保证
+- 资源恢复正确性
 
-* Custom memory management for efficient and robust switching between in-memory and out-of-core data processing algorithms
+## 使用方法
 
-* Compatibility layers for Apache Hadoop MapReduce
+### 将测试添加到 Flink 项目
 
-* Integration with YARN, HDFS, HBase, and other components of the Apache Hadoop ecosystem
-
-
-### Streaming Example
-```java
-// pojo class WordWithCount
-public class WordWithCount {
-    public String word;
-    public int count;
-
-    public WordWithCount() {}
-    
-    public WordWithCount(String word, int count) {
-        this.word = word;
-        this.count = count;
-    }
-}
-
-// main method
-StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-DataStreamSource<String> text = env.socketTextStream(host, port);
-DataStream<WordWithCount> windowCounts = text
-    .flatMap(
-        (FlatMapFunction<String, String>) (line, collector) 
-            -> Arrays.stream(line.split("\\s")).forEach(collector::collect)
-    ).returns(String.class)
-    .map(word -> new WordWithCount(word, 1)).returns(TypeInformation.of(WordWithCount.class))
-    .keyBy(wordWithCnt -> wordWithCnt.word)
-    .window(TumblingProcessingTimeWindows.of(Duration.ofSeconds(5)))
-    .sum("count").returns(TypeInformation.of(WordWithCount.class));
-
-windowCounts.print();
-env.execute();
-}
-```
-
-### Batch Example
-```java
-// pojo class WordWithCount
-public class WordWithCount {
-    public String word;
-    public int count;
-
-    public WordWithCount() {}
-
-    public WordWithCount(String word, int count) {
-        this.word = word;
-        this.count = count;
-    }
-}
-
-// main method
-StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-env.setRuntimeMode(RuntimeExecutionMode.BATCH);
-FileSource<String> source = FileSource.forRecordStreamFormat(new TextLineInputFormat(), new Path("MyInput.txt")).build();
-DataStreamSource<String> text = env.fromSource(source, WatermarkStrategy.noWatermarks(), "MySource");
-DataStream<WordWithCount> windowCounts = text
-        .flatMap((FlatMapFunction<String, String>) (line, collector) -> Arrays
-                .stream(line.split("\\s"))
-                .forEach(collector::collect)).returns(String.class)
-        .map(word -> new WordWithCount(word, 1)).returns(TypeInformation.of(WordWithCount.class))
-        .keyBy(wordWithCount -> wordWithCount.word)
-        .sum("count").returns(TypeInformation.of(WordWithCount.class));
-
-windowCounts.print();
-env.execute();
-```
-
-
-
-## Building Apache Flink from Source
-
-Prerequisites for building Flink:
-
-* Unix-like environment (we use Linux, Mac OS X, Cygwin, WSL)
-* Git
-* Maven (we require version 3.8.6)
-* Java (version 11, 17, or 21)
-
-### Basic Build Instructions
-
-First, clone the repository:
+将这些 Java 测试文件放置到 Flink 源代码树的以下位置：
 
 ```
-git clone https://github.com/apache/flink.git
-cd flink
+flink-runtime/src/test/java/org/apache/flink/runtime/scheduler/
 ```
 
-Then, choose one of the following commands based on your preferred Java version:
+### 运行测试
 
-**For Java 11**
+使用 Maven 运行测试：
 
-```
-./mvnw clean package -DskipTests -Djdk11 -Pjava11-target
-```
+```bash
+# 运行单个测试
+mvn test -Dtest=MultiJobConcurrentFailoverTest -pl flink-runtime
 
-**For Java 17 (Default)**
+# 运行所有相关测试
+mvn test -Dtest="*Failover*Test,*Disconnect*Test,*Dynamic*Test,*Combined*Test" -pl flink-runtime
 
-```
-./mvnw clean package -DskipTests -Djdk17 -Pjava17-target
-```
-
-**For Java 21**
-
-```
-./mvnw clean package -DskipTests -Djdk21 -Pjava21-target
+# 运行测试并生成报告
+mvn test -Dtest=MultiJobConcurrentFailoverTest -pl flink-runtime -Djacoco.skip=false
 ```
 
-The build process will take approximately 10 minutes to complete.
-Flink will be installed in `build-target`.
+### 测试要求
 
-### Notes
+- Java 8 或更高版本
+- Maven 3.6+
+- 足够的内存（建议至少 4GB）
+- 网络访问权限（用于下载依赖）
 
-* Make sure your JAVA_HOME environment variable points to the correct JDK version
-* The build command uses Maven wrapper (mvnw) which ensures the correct Maven version is used
-* The -DskipTests flag skips running tests to speed up the build process
-* Each Java version requires its corresponding profile (-Pjava<version>-target) and JDK flag (-Djdk<version>)
+## 测试场景详细说明
 
-## Developing Flink
+### 1. 多 Job 并发 failover + checkpoint
 
-The Flink committers use IntelliJ IDEA to develop the Flink codebase.
-We recommend IntelliJ IDEA for developing projects that involve Scala code.
+**场景**：
+- 同时启动 3 个流处理 Job
+- 每个 Job 有 2 个并发任务
+- 触发定期 checkpoint
+- 在 checkpoint 进行中同时让每个 Job 的部分任务失败
 
-Minimal requirements for an IDE are:
-* Support for Java and Scala (also mixed projects)
-* Support for Maven with Java and Scala
+**验证点**：
+- 每个 Job 独立执行 failover
+- Checkpoint 正确回退到最近完成的状态
+- Slot 资源被正确隔离和分配
+- 所有 Job 最终都能恢复正常运行
 
+### 2. TaskExecutor 异常断连 + slot 回收
 
-### IntelliJ IDEA
+**场景**：
+- 启动 Job 并让任务运行在多个 TaskExecutor 上
+- 模拟网络抖动或 TaskExecutor 进程崩溃
+- 包括多次断连和重连的测试
 
-The IntelliJ IDE supports Maven out of the box and offers a plugin for Scala development.
+**验证点**：
+- 调度器正确检测 TaskExecutor 断连
+- 相关 ExecutionVertex 状态正确更新
+- Slot 被正确回收并标记为可用
+- 任务能够在其他可用的 Slot 上重新部署
 
-* IntelliJ download: [https://www.jetbrains.com/idea/](https://www.jetbrains.com/idea/)
-* IntelliJ Scala Plugin: [https://plugins.jetbrains.com/plugin/?id=1347](https://plugins.jetbrains.com/plugin/?id=1347)
+### 3. 动态资源变化场景
 
-Check out our [DEVELOPMENT.md](DEVELOPMENT.md) guide for detailed IDE setup instructions.
+**场景**：
+- 启动 Job 并正常运行
+- 执行动态增加并行度（从 2 增加到 4）
+- 执行动态减少并行度（从 4 减少到 2）
+- 在动态操作期间触发 failover
 
-### Eclipse Scala IDE
+**验证点**：
+- 新任务被正确调度
+- 状态一致性保持
+- 多余任务被优雅停止
+- Failover 后状态和调度正确性
 
-**NOTE:** From our experience, this setup does not work with Flink
-due to deficiencies of the old Eclipse version bundled with Scala IDE 3.0.3 or
-due to version incompatibilities with the bundled Scala version in Scala IDE 4.4.1.
+### 4. 组合异常场景
 
-**We recommend to use IntelliJ instead (see above)**
+**场景**：
+- 启动有状态的流处理 Job
+- 同时触发：任务执行失败、checkpoint 超时、TaskExecutor 断连
+- 多轮次的组合故障测试
 
-## Support
+**验证点**：
+- ExecutionGraph 正确处理所有异常
+- 调度器能够正确协调恢复
+- Slot 正确回收并重新分配
+- Job 能够从最近完成的 Checkpoint 恢复
+- 最终 Job 能稳定运行
 
-Don’t hesitate to ask!
+## 预期输出
 
-Contact the developers and community on the [mailing lists](https://flink.apache.org/community.html#mailing-lists) if you need any help.
+### 日志信息
+所有测试都包含详细的日志记录，包括：
+- Job 状态变化
+- Task 执行状态
+- Checkpoint 事件
+- Failover 计数
+- Slot 分配情况
 
-[Open an issue](https://issues.apache.org/jira/browse/FLINK) if you find a bug in Flink.
+### 断言验证
+- Job 最终成功完成或稳定运行
+- 状态一致性检查
+- 资源正确释放
+- 多次重复执行的稳定性
 
+## 可扩展性
 
-## Documentation
+这些测试可以进一步扩展以覆盖更多场景：
+- 不同的调度器类型（Default、Adaptive）
+- 不同的重启策略
+- 不同的状态后端（Memory、RocksDB）
+- 高可用性配置
+- 更大规模的集群测试
 
-The documentation of Apache Flink is located on the website: [https://flink.apache.org](https://flink.apache.org)
-or in the `docs/` directory of the source code.
+## 注意事项
 
-
-## Fork and Contribute
-
-This is an active open-source project. We are always open to people who want to use the system or contribute to it.
-Contact us if you are looking for implementation tasks that fit your skills.
-This article describes [how to contribute to Apache Flink](https://flink.apache.org/contributing/how-to-contribute.html).
-
-## Externalized Connectors
-
-Most Flink connectors have been externalized to individual repos under the [Apache Software Foundation](https://github.com/apache):
-
-* [flink-connector-aws](https://github.com/apache/flink-connector-aws)
-* [flink-connector-cassandra](https://github.com/apache/flink-connector-cassandra)
-* [flink-connector-elasticsearch](https://github.com/apache/flink-connector-elasticsearch)
-* [flink-connector-gcp-pubsub](https://github.com/apache/flink-connector-gcp-pubsub)
-* [flink-connector-hbase](https://github.com/apache/flink-connector-hbase)
-* [flink-connector-hive](https://github.com/apache/flink-connector-hive)
-* [flink-connector-jdbc](https://github.com/apache/flink-connector-jdbc)
-* [flink-connector-kafka](https://github.com/apache/flink-connector-kafka)
-* [flink-connector-mongodb](https://github.com/apache/flink-connector-mongodb)
-* [flink-connector-opensearch](https://github.com/apache/flink-connector-opensearch)
-* [flink-connector-prometheus](https://github.com/apache/flink-connector-prometheus)
-* [flink-connector-pulsar](https://github.com/apache/flink-connector-pulsar)
-* [flink-connector-rabbitmq](https://github.com/apache/flink-connector-rabbitmq)
-
-## About
-
-Apache Flink is an open source project of The Apache Software Foundation (ASF).
-The Apache Flink project originated from the [Stratosphere](http://stratosphere.eu) research project.
+1. 这些测试是高难度测试，运行时间可能较长
+2. 确保有足够的系统资源
+3. 部分测试涉及网络和进程管理，需要相应的权限
+4. 建议在隔离的测试环境中运行
