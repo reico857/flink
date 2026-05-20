@@ -865,6 +865,19 @@ public class AdaptiveScheduler
     }
 
     @Override
+    public boolean containsExecution(ExecutionAttemptID executionAttemptId) {
+        return state.tryCall(
+                        StateWithExecutionGraph.class,
+                        stateWithExecutionGraph ->
+                                stateWithExecutionGraph
+                                        .getExecutionGraph()
+                                        .getRegisteredExecutions()
+                                        .containsKey(executionAttemptId),
+                        "containsExecution")
+                .orElse(false);
+    }
+
+    @Override
     public SerializedInputSplit requestNextInputSplit(
             JobVertexID vertexID, ExecutionAttemptID executionAttempt) throws IOException {
         return state.tryCall(

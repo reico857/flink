@@ -92,6 +92,10 @@ public interface SchedulerNG extends GlobalFailureHandler, AutoCloseableAsync {
 
     boolean updateTaskExecutionState(TaskExecutionStateTransition taskExecutionState);
 
+    default boolean containsExecution(ExecutionAttemptID executionAttemptId) {
+        return false;
+    }
+
     SerializedInputSplit requestNextInputSplit(
             JobVertexID vertexID, ExecutionAttemptID executionAttempt) throws IOException;
 

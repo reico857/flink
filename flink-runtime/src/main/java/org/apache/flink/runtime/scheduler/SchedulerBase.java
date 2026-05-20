@@ -817,6 +817,11 @@ public abstract class SchedulerBase implements SchedulerNG, CheckpointScheduling
         return false;
     }
 
+    @Override
+    public boolean containsExecution(final ExecutionAttemptID executionAttemptId) {
+        return executionGraph.getRegisteredExecutions().containsKey(executionAttemptId);
+    }
+
     private void onTaskExecutionStateUpdate(
             final Execution execution, final TaskExecutionStateTransition taskExecutionState) {
 

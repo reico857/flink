@@ -134,6 +134,8 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiConsumer;
+import java.util.function.Predicate;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 
@@ -291,14 +293,16 @@ public class JobMaster extends FencedRpcEndpoint<JobMasterId>
                                 "Failing deployments {} due to no longer being deployed.",
                                 executionAttemptIds);
                         for (ExecutionAttemptID executionAttemptId : executionAttemptIds) {
-                            schedulerNG.updateTaskExecutionState(
+                            if (!schedulerNG.updateTaskExecutionState(
                                     new TaskExecutionState(
                                             executionAttemptId,
                                             ExecutionState.FAILED,
                                             new FlinkException(
                                                     String.format(
                                                             "Execution %s is unexpectedly no longer running on task executor %s.",
-                                                            executionAttemptId, host))));
+                                                            executionAttemptId, host))))) {
+                                cleanupStaleExecutionDeployment(executionAttemptId, ExecutionState.FAILED);
+                            }
                         }
                     }
 
@@ -540,7 +544,9 @@ public class JobMaster extends FencedRpcEndpoint<JobMasterId>
         try {
             checkNotNull(taskExecutionState, "taskExecutionState");
 
-            if (schedulerNG.updateTaskExecutionState(taskExecutionState)) {
+            if (schedulerNG.updateTaskExecutionState(taskExecutionState)
+                    || cleanupStaleExecutionDeployment(
+                            taskExecutionState.getID(), taskExecutionState.getExecutionState())) {
                 return CompletableFuture.completedFuture(Acknowledge.get());
             } else {
                 taskExecutionException =
@@ -556,6 +562,80 @@ public class JobMaster extends FencedRpcEndpoint<JobMasterId>
             handleJobMasterError(taskExecutionException);
         }
         return FutureUtils.completedExceptionally(taskExecutionException);
+    }
+
+    private boolean cleanupStaleExecutionDeployment(
+            final ExecutionAttemptID executionAttemptId, final ExecutionState executionState) {
+        final ResourceID host =
+                findTrackedExecutionHost(
+                        executionAttemptId,
+                        registeredTaskManagers.keySet(),
+                        executionDeploymentTracker);
+        if (host == null) {
+            return false;
+        }
+
+        executionDeploymentTracker.stopTrackingDeploymentOf(executionAttemptId);
+
+        if (!executionState.isTerminal()) {
+            final TaskManagerRegistration taskManagerRegistration = registeredTaskManagers.get(host);
+            if (taskManagerRegistration != null) {
+                taskManagerRegistration
+                        .getTaskExecutorGateway()
+                        .cancelTask(executionAttemptId, rpcTimeout);
+            }
+        }
+
+        return true;
+    }
+
+    private Map<ExecutionAttemptID, ExecutionDeploymentState> getExpectedExecutionDeployments(
+            final ResourceID resourceID) {
+        return getExpectedExecutionDeployments(
+                resourceID,
+                executionDeploymentTracker,
+                schedulerNG::containsExecution,
+                (executionAttemptId, ignored) ->
+                        cleanupStaleExecutionDeployment(executionAttemptId, ExecutionState.CANCELED));
+    }
+
+    @Nullable
+    static ResourceID findTrackedExecutionHost(
+            final ExecutionAttemptID executionAttemptId,
+            final Iterable<ResourceID> resourceIds,
+            final ExecutionDeploymentTracker executionDeploymentTracker) {
+        for (ResourceID resourceID : resourceIds) {
+            if (executionDeploymentTracker.getExecutionsOn(resourceID).containsKey(executionAttemptId)) {
+                return resourceID;
+            }
+        }
+
+        return null;
+    }
+
+    static Map<ExecutionAttemptID, ExecutionDeploymentState> getExpectedExecutionDeployments(
+            final ResourceID resourceID,
+            final ExecutionDeploymentTracker executionDeploymentTracker,
+            final Predicate<ExecutionAttemptID> containsExecution,
+            final BiConsumer<ExecutionAttemptID, ExecutionState> staleExecutionHandler) {
+        final Map<ExecutionAttemptID, ExecutionDeploymentState> trackedExecutions =
+                executionDeploymentTracker.getExecutionsOn(resourceID);
+        if (trackedExecutions.isEmpty()) {
+            return trackedExecutions;
+        }
+
+        final Map<ExecutionAttemptID, ExecutionDeploymentState> expectedExecutions =
+                new HashMap<>(trackedExecutions.size());
+        for (Map.Entry<ExecutionAttemptID, ExecutionDeploymentState> trackedExecution :
+                trackedExecutions.entrySet()) {
+            if (containsExecution.test(trackedExecution.getKey())) {
+                expectedExecutions.put(trackedExecution.getKey(), trackedExecution.getValue());
+            } else {
+                staleExecutionHandler.accept(trackedExecution.getKey(), ExecutionState.CANCELED);
+            }
+        }
+
+        return expectedExecutions;
     }
 
     @Override
@@ -1687,7 +1767,7 @@ public class JobMaster extends FencedRpcEndpoint<JobMasterId>
             executionDeploymentReconciler.reconcileExecutionDeployments(
                     resourceID,
                     payload.getExecutionDeploymentReport(),
-                    executionDeploymentTracker.getExecutionsOn(resourceID));
+                    getExpectedExecutionDeployments(resourceID));
             for (AccumulatorSnapshot snapshot :
                     payload.getAccumulatorReport().getAccumulatorSnapshots()) {
                 schedulerNG.updateAccumulators(snapshot);
