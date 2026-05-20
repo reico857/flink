@@ -1351,9 +1351,16 @@ public class Execution
             return;
         }
 
-        if (current == CANCELING) {
-            completeCancelling(userAccumulators, metrics, true);
+        if (t != null && ExceptionUtils.findThrowable(t, ExceptionUtils::isJvmFatalOrOutOfMemoryError).isPresent()) {
+            vertex.getExecutionGraphAccessor().failGlobal(t);
             return;
+        }
+
+        if (current == CANCELING) {
+            if (t == null || ExceptionUtils.findThrowable(t, org.apache.flink.runtime.execution.CancelTaskException.class).isPresent()) {
+                completeCancelling(userAccumulators, metrics, true);
+                return;
+            }
         }
 
         if (!fromSchedulerNg) {
