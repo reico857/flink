@@ -48,6 +48,8 @@ import org.apache.flink.runtime.operators.coordination.TaskNotRunningException;
 import org.apache.flink.runtime.scheduler.ClusterDatasetCorruptedException;
 import org.apache.flink.runtime.scheduler.strategy.ConsumerVertexGroup;
 import org.apache.flink.runtime.scheduler.strategy.ExecutionVertexID;
+import org.apache.flink.runtime.throwable.ThrowableClassifier;
+import org.apache.flink.runtime.throwable.ThrowableType;
 import org.apache.flink.runtime.shuffle.PartitionDescriptor;
 import org.apache.flink.runtime.shuffle.ProducerDescriptor;
 import org.apache.flink.runtime.shuffle.ShuffleDescriptor;
@@ -1352,7 +1354,30 @@ public class Execution
         }
 
         if (current == CANCELING) {
-            completeCancelling(userAccumulators, metrics, true);
+            if (fromSchedulerNg) {
+                if (transitionState(current, FAILED, t)) {
+                    this.failureCause =
+                            Optional.of(
+                                    ErrorInfo.createErrorInfoWithNullableCause(
+                                            t, getStateTimestamp(FAILED)));
+                    updateAccumulatorsAndMetrics(userAccumulators, metrics);
+                    releaseAssignedResource(t);
+                    vertex.getExecutionGraphAccessor().deregisterExecution(this);
+                    maybeReleasePartitionsAndSendCancelRpcCall(current, cancelTask, releasePartitions);
+
+                    ThrowableType throwableType = ThrowableClassifier.getThrowableType(t);
+                    if (throwableType == ThrowableType.NonRecoverableError) {
+                        LOG.warn(
+                                "Non-recoverable error occurred while task {} was canceling. "
+                                        + "The failure will be propagated to trigger job failure.",
+                                getVertexWithAttempt());
+                    }
+                }
+            } else {
+                vertex.getExecutionGraphAccessor()
+                        .notifySchedulerNgAboutInternalTaskFailure(
+                                attemptId, t, cancelTask, releasePartitions);
+            }
             return;
         }
 

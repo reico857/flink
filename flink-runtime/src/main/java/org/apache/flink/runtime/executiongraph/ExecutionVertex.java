@@ -34,6 +34,8 @@ import org.apache.flink.runtime.jobmaster.LogicalSlot;
 import org.apache.flink.runtime.scheduler.strategy.ConsumedPartitionGroup;
 import org.apache.flink.runtime.scheduler.strategy.ExecutionVertexID;
 import org.apache.flink.runtime.taskmanager.TaskManagerLocation;
+import org.apache.flink.runtime.throwable.ThrowableClassifier;
+import org.apache.flink.runtime.throwable.ThrowableType;
 import org.apache.flink.util.Preconditions;
 
 import javax.annotation.Nullable;
@@ -584,6 +586,14 @@ public class ExecutionVertex
     // --------------------------------------------------------------------------------------------
     //  Utilities
     // --------------------------------------------------------------------------------------------
+
+    static boolean isRecoverableFailure(Throwable t) {
+        return ThrowableClassifier.getThrowableType(t) != ThrowableType.NonRecoverableError;
+    }
+
+    static boolean isNonRecoverableFailure(Throwable t) {
+        return ThrowableClassifier.getThrowableType(t) == ThrowableType.NonRecoverableError;
+    }
 
     @Override
     public String toString() {
