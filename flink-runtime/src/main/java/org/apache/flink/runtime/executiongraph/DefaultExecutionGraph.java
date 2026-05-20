@@ -1133,17 +1133,46 @@ public class DefaultExecutionGraph implements ExecutionGraph, InternalExecutionG
     }
 
     void failGlobalIfExecutionIsStillRunning(Throwable cause, ExecutionAttemptID failingAttempt) {
-        final Execution failedExecution = currentExecutions.get(failingAttempt);
-        if (failedExecution != null
-                && (failedExecution.getState() == ExecutionState.RUNNING
-                        || failedExecution.getState() == ExecutionState.INITIALIZING)) {
+        assertRunningInJobMasterMainThread();
+
+        if (!shouldFailJobOnTaskFailureCallback(state, getExecutionState(failingAttempt))) {
+            logIgnoredTaskFailureCallback(failingAttempt);
+            return;
+        }
+
+        getJobMasterMainThreadExecutor()
+                .execute(() -> failGlobalIfExecutionIsStillRunningInternal(cause, failingAttempt));
+    }
+
+    private void failGlobalIfExecutionIsStillRunningInternal(
+            Throwable cause, ExecutionAttemptID failingAttempt) {
+        assertRunningInJobMasterMainThread();
+
+        if (shouldFailJobOnTaskFailureCallback(state, getExecutionState(failingAttempt))) {
             failGlobal(cause);
         } else {
-            LOG.debug(
-                    "The failing attempt {} belongs to an already not"
-                            + " running task thus won't fail the job",
-                    failingAttempt);
+            logIgnoredTaskFailureCallback(failingAttempt);
         }
+    }
+
+    @Nullable
+    private ExecutionState getExecutionState(ExecutionAttemptID attemptId) {
+        final Execution execution = currentExecutions.get(attemptId);
+        return execution == null ? null : execution.getState();
+    }
+
+    @VisibleForTesting
+    static boolean shouldFailJobOnTaskFailureCallback(
+            JobStatus jobStatus, @Nullable ExecutionState executionState) {
+        return jobStatus == JobStatus.RUNNING
+                && (executionState == ExecutionState.RUNNING
+                        || executionState == ExecutionState.INITIALIZING);
+    }
+
+    private void logIgnoredTaskFailureCallback(ExecutionAttemptID failingAttempt) {
+        LOG.debug(
+                "The failing attempt {} belongs to an execution that is no longer running or whose job is already recovering.",
+                failingAttempt);
     }
 
     @Override
